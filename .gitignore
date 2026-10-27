@@ -1,0 +1,30 @@
+# Gradle and generated output
+.gradle/
+build/
+bin/
+out/
+
+# Local editor settings
+.idea/
+.vscode/
+.settings/
+*.iml
+.classpath
+.project
+
+# Local credentials and runtime data
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.jks
+*.db
+*.db-shm
+*.db-wal
+logs/
+*.log
+
+# OS files
+.DS_Store
+Thumbs.db

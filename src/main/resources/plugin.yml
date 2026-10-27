@@ -1,0 +1,13 @@
+name: NoffTeam
+version: '1.0.0'
+main: id.noffteam.NoffTeamPlugin
+api-version: '1.21'
+description: Team system with anti friendly fire for Minecraft servers
+author: NoffTeam
+
+commands:
+  team:
+    description: Main command for the team system
+    usage: /team <create|join|leave|disband|kick|transfer|password|info|list>
+    aliases:
+      - noffteam
