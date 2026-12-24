@@ -2,11 +2,11 @@
 
 A Paper plugin for player teams and protection against friendly fire between teammates. Players can join, leave, use team passwords, and view team information. Owners can kick members, transfer ownership, and disband teams. Damage protection covers attacks Paper attributes to a teammate, including direct attacks, player-fired projectiles, and TNT with an identified player source.
 
-Build target: **Paper API 1.21.1 and Java 21**. Team data is stored in SQLite. See [validation notes](docs/VALIDATION.md) for compatibility and testing limits. [Original Indonesian documentation](docs-id/README.md).
+Build target: **Paper API 26.4 and Java 25**. Team data is stored in SQLite. See [validation notes](docs/VALIDATION.md) for compatibility and testing limits. [Original Indonesian documentation](docs-id/README.md).
 
 ## Minecraft server setup
 
-1. Download the JAR from [GitHub Releases](https://github.com/RIFAI1010/noffteam/releases) or build it using the steps below. Stop the server and copy `noffteam-1.0.1.jar` to `plugins/`.
+1. Download the JAR from [GitHub Releases](https://github.com/RIFAI1010/noffteam/releases) or build it using the steps below. Stop the server and copy `noffteam-2.0.0.jar` to `plugins/`.
 2. Start the server and check that SQLite connects successfully and the log includes `NoffTeam plugin enabled!`.
 3. Create a team and have another player join:
 
@@ -24,7 +24,7 @@ Paper loads the SQLite JDBC driver declared in `plugin.yml`. For startup errors 
 
 ## Local development setup
 
-Install **JDK 21**, clone the repository, and build from its root. The Gradle wrapper is included; a separate Gradle installation is unnecessary.
+Install **JDK 25**, clone the repository, and build from its root. The Gradle wrapper is included; a separate Gradle installation is unnecessary.
 
 ```powershell
 git clone https://github.com/RIFAI1010/noffteam.git
@@ -34,7 +34,7 @@ cd noffteam
 
 On Linux/macOS, use `./gradlew build --no-daemon`. If your workspace requires RTK, prefix commands with `rtk proxy`.
 
-The build produces `build/libs/noffteam-1.0.1.jar` and runs the SQLite and password regression tests. Use a separate Paper server and database copy for the in-game checks in [Validation](docs/VALIDATION.md).
+The build produces `build/libs/noffteam-2.0.0.jar` and runs the SQLite and password regression tests. Use a separate Paper server and database copy for the in-game checks in [Validation](docs/VALIDATION.md).
 
 See the [changelog](CHANGELOG.md) for upgrade and rollback notes.
 

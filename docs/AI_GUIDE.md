@@ -13,7 +13,7 @@ NoffTeam manages SQLite/cached teams and cancels teammate damage. Always inspect
 | Startup/cleanup | `NoffTeamPlugin.onEnable/onDisable` |
 | Artifact/version/driver | `build.gradle.kts`, `settings.gradle.kts`, metadata, runtime environment |
 
-Run `rtk proxy .\gradlew.bat build --no-daemon` from the repository root to compile against Paper 1.21.1 and run the SQLite and password tests with Java 21.
+Run `rtk proxy .\gradlew.bat build --no-daemon` from the repository root to compile against Paper 26.4 and run the SQLite and password tests with Java 25.
 
 Preserve one team per player, owner membership, case-insensitive lookup, and SQL-before-cache ordering. Keep stored team keys separate from display-name lookup. Password hashes are computed off the server thread. Recheck team state before applying an asynchronous result on the server thread.
 

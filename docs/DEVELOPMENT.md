@@ -4,14 +4,14 @@
 
 ## Local build
 
-From the `noffteam` root, with JDK 21 and access to dependency repositories:
+From the `noffteam` root, with JDK 25 and access to dependency repositories:
 
 ```powershell
 rtk proxy .\gradlew.bat build --no-daemon
 rtk proxy .\gradlew.bat test --no-daemon
 ```
 
-The Gradle wrapper uses version 8.5 and builds against the Paper 1.21.1 API. JUnit runs the SQLite and password tests. Paper loads the SQLite JDBC runtime dependency declared in `plugin.yml`. The build produces `build/libs/noffteam-1.0.1.jar`. [Build configuration](../build.gradle.kts) · [Plugin metadata](../src/main/resources/plugin.yml)
+The Gradle wrapper uses version 9.2.1 and builds against the Paper 26.4 API. JUnit runs the SQLite and password tests. Paper loads the SQLite JDBC runtime dependency declared in `plugin.yml`. The build produces `build/libs/noffteam-2.0.0.jar`. [Build configuration](../build.gradle.kts) · [Plugin metadata](../src/main/resources/plugin.yml)
 
 ## Code map and lifecycle
 

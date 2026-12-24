@@ -6,6 +6,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-24
+
+### Changed
+
+- Requires Paper 26.4 and Java 25. Stop the server and back up the old JAR and plugin folder before upgrading. The SQLite schema is unchanged from 1.0.1. Restore the previous server environment and matching backup to roll back.
+
+Clean build passed with Java 25, Gradle 9.2.1 and Paper API `26.4.build.60-alpha`. All 7 automated tests passed. Verified the JAR entry point, version and API level. No live Paper test.
+
 ## [1.0.1] - 2026-12-24
 
 ### Fixed

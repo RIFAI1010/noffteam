@@ -1,5 +1,9 @@
 # NoffTeam validation and findings
 
+## 2.0.0, 2026-12-24
+
+Clean build passed with Java 25, Gradle 9.2.1 and Paper API `26.4.build.60-alpha`. All 7 automated tests passed. Verified the JAR entry point, version and API level. No live Paper test. Recheck SQLite loading and friendly fire on Paper.
+
 [Index](../README.md) · [Development](DEVELOPMENT.md) · [Operations](OPERATIONS.md)
 
 ## Release 1.0.1 on 24 December 2026

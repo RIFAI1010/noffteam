@@ -4,8 +4,8 @@
 
 ## Administrators: installation
 
-1. Use JDK 21 for the [build](DEVELOPMENT.md) and prepare a Paper test server targeting 1.21.1.
-2. Stop the server and copy `noffteam-1.0.1.jar` to `plugins/`. Keep one NoffTeam JAR in that folder.
+1. Use JDK 25 for the [build](DEVELOPMENT.md) and prepare a Paper test server targeting 26.4.
+2. Stop the server and copy `noffteam-2.0.0.jar` to `plugins/`. Keep one NoffTeam JAR in that folder.
 3. Start it and check `Connected to SQLite database: teams.db`, `Database tables are ready.`, `Loaded ... teams from database.`, and `NoffTeam plugin enabled!`, with no loading errors.
 4. Try `/team create Penjelajah`, have a second player join, and run `/team info`.
 
@@ -30,7 +30,7 @@ For consistent backups, stop the server normally, ensure the connection has clos
 
 Restore matching data/JAR copies while the server is stopped, restart, then verify teams, members, owners, and password status. There is no database-reload command. Test an upgrade against a database copy before real use; `CREATE TABLE IF NOT EXISTS` does not migrate an existing table with different columns. Do not edit `teams` without preserving `team_members`/owner consistency. No export/import utility or cross-version compatibility guarantee was found.
 
-Before upgrading from 1.0.0, back up the entire NoffTeam data folder with the server stopped. Version 1.0.1 reads legacy password hashes and upgrades them after a successful password-protected join or when the owner sets a new password. If rolling back to 1.0.0, restore the matching pre-upgrade backup. Any team or password changes made after the backup will be lost on restore.
+Before upgrading from 1.0.0, back up the entire NoffTeam data folder with the server stopped. Version 2.0.0 reads legacy password hashes and upgrades them after a successful password-protected join or when the owner sets a new password. If rolling back to 1.0.0, restore the matching pre-upgrade backup. Any team or password changes made after the backup will be lost on restore.
 
 ## Access and passwords
 
