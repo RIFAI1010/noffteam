@@ -2,7 +2,17 @@
 
 [Index](../README.md) · [Development](DEVELOPMENT.md) · [Operations](OPERATIONS.md)
 
-These results are translated from the existing documentation and record work on **26 October 2026**. They are not new tests run during translation.
+## Release 1.0.1 on 24 December 2026
+
+`gradlew.bat clean build --no-daemon` succeeded with JDK 21 and Gradle 8.5 against Paper API `1.21.1-R0.1-SNAPSHOT`. All seven automated tests passed. The build produced `build/libs/noffteam-1.0.1.jar` with `version: '1.0.1'` and `api-version: '1.21'` in its embedded metadata. Live Paper checks are pending.
+
+## Regression checks on 1 December 2026
+
+`gradlew.bat build --rerun-tasks --no-daemon` succeeded on Java 21. Seven tests passed. The SQLite tests exercise owner-departure rollback, cascading team deletion, atomic membership and password upgrade, compatibility with legacy storage keys, and rejection of malformed UUIDs. The password tests cover salted hashing and legacy verification.
+
+A local simulation verified that failed writes preserve cached memberships and passwords, invalid ownership fails before teams enter the cache, and case-insensitive lookup works with the Turkish JVM locale. Simulated damage events verified teammate melee, projectiles, and attributed TNT cancellation. Other-team damage, self-damage, and unattributed TNT were left alone.
+
+The checks below from **26 October 2026** describe the earlier version.
 
 ## Recorded checks
 
@@ -30,17 +40,10 @@ Use a separate Paper server, Java 21, three test players, and a database backup.
 | Kick/transfer | Online member succeeds; offline/nonmember/self targets rejected |
 | Leave/disband | Leaving owner transfers to a remaining member; last departure deletes team; disband removes all memberships |
 | Info/list | Own/other/no team, offline owners/members, password status without exposing hashes |
-| Friendly fire | Teammate melee/player-fired projectiles cancelled; other teams follow server rules; self/environment outside handled branches |
+| Friendly fire | Teammate melee, player-fired projectiles, and player-attributed TNT are cancelled. Check damage from other teams and damage without player attribution separately |
 | Restart | Teams, owners, members, and hashes remain consistent after disable/enable; SQL matches cache |
 | Failure paths | On copies only: load/write/password/leave/delete failures; inspect cache/SQL differences and logs |
 
-## Separate code findings, not fixed
+## Open checks
 
-1. [TeamManager.setTeamPassword/clearTeamPassword](../src/main/java/id/noffteam/team/TeamManager.java) changes the cached hash before SQL update. On SQL failure, it returns failure without restoring the old in-memory hash; joins before/after restart may behave differently.
-2. `leaveTeam` removes membership first, then attempts empty-team deletion or ownership transfer. If a later step fails, cache changes remain and the method can return success. [DatabaseManager.deleteTeam](../src/main/java/id/noffteam/database/DatabaseManager.java) also removes members/team in two statements without an explicit transaction. Partial failures need handling before relying on consistency.
-3. `TeamManager.loadAllTeams` catches/logs SQLException, but the entry point still registers commands/listeners and logs enabled. The cache may be empty despite existing teams in SQL. Malformed UUIDs trigger `UUID.fromString` exceptions outside that SQLException catch; startup behavior needs testing.
-4. The build does not declare a SQLite driver. Compilation succeeds against JDK JDBC APIs but does not prove runtime connectivity. Inspect actual server exceptions before concluding that the driver is absent.
-5. [Team.hashPassword](../src/main/java/id/noffteam/team/Team.java) uses SHA-256 without salt. Passwords arrive as command arguments and join attempts are not rate-limited. These are implementation limits, not a strong-password-protection claim.
-6. Startup/command SQL is synchronous; a slow/locked database can block the server thread. HashMap/HashSet and the single connection provide no thread-safety guarantee for external asynchronous callers.
-
-Other runtime server versions, Folia, SQLite drivers in particular distributions, operating capacity, and project licensing remain unconfirmed. No code, dependency, or runtime configuration changes were made to fix these findings in the documentation task.
+Verify Paper startup, library loading, command feedback, and event interaction on a running server. The plugin still receives passwords as command arguments. See the logging settings in [Operations](OPERATIONS.md). Startup and command SQL still run on the server thread, so a slow or locked database can affect ticks.

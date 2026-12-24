@@ -5,11 +5,11 @@
 ## Administrators: installation
 
 1. Use JDK 21 for the [build](DEVELOPMENT.md) and prepare a Paper test server targeting 1.21.1.
-2. Stop the server and copy `build/libs/noffteam-1.0.0.jar` to `plugins/`, without duplicate versions.
+2. Stop the server and copy `noffteam-1.0.1.jar` to `plugins/`. Keep one NoffTeam JAR in that folder.
 3. Start it and check `Connected to SQLite database: teams.db`, `Database tables are ready.`, `Loaded ... teams from database.`, and `NoffTeam plugin enabled!`, with no loading errors.
 4. Try `/team create Penjelajah`, have a second player join, and run `/team info`.
 
-No plugin dependency is declared. However, connection uses SQLite JDBC, while the build only includes compile-only Paper API; a SQLite driver is neither bundled nor declared. Runtime availability must be checked on the server. `Failed to connect to database: ...` disables the plugin. A successful build does not prove that the database can open on the server. Sources: [NoffTeamPlugin.onEnable](../src/main/java/id/noffteam/NoffTeamPlugin.java), [DatabaseManager.connect](../src/main/java/id/noffteam/database/DatabaseManager.java), [build.gradle.kts](../build.gradle.kts).
+Paper resolves SQLite JDBC through the `libraries` entry in `plugin.yml`. The server needs access to its configured library repository on first startup unless the dependency is already cached. NoffTeam registers commands and the damage listener after SQLite opens and the team data loads successfully. [NoffTeamPlugin](../src/main/java/id/noffteam/NoffTeamPlugin.java) · [Paper library loading](https://docs.papermc.io/paper/dev/plugin-yml/#libraries)
 
 ## Configuration and storage
 
@@ -30,23 +30,26 @@ For consistent backups, stop the server normally, ensure the connection has clos
 
 Restore matching data/JAR copies while the server is stopped, restart, then verify teams, members, owners, and password status. There is no database-reload command. Test an upgrade against a database copy before real use; `CREATE TABLE IF NOT EXISTS` does not migrate an existing table with different columns. Do not edit `teams` without preserving `team_members`/owner consistency. No export/import utility or cross-version compatibility guarantee was found.
 
+Before upgrading from 1.0.0, back up the entire NoffTeam data folder with the server stopped. Version 1.0.1 reads legacy password hashes and upgrades them after a successful password-protected join or when the owner sets a new password. If rolling back to 1.0.0, restore the matching pre-upgrade backup. Any team or password changes made after the backup will be lost on restore.
+
 ## Access and passwords
 
-Commands have no permission-node-based administrative access. Sensitive actions require ownership; all players can see team list/info. Teams without passwords are open to joining. Passwords are single command arguments and may be exposed through external command logging; do not reuse account passwords. Hashing is SHA-256 over UTF-8 without salt, not encryption or a slow password KDF. Join attempts have no rate limit. SQL values use PreparedStatement, but this is not a comprehensive security audit. Sources: [Team.hashPassword/checkPassword](../src/main/java/id/noffteam/team/Team.java), `TeamCommand`, `DatabaseManager`.
+Sensitive actions require ownership. All players can view team information and join open teams. For password-protected teams, NoffTeam permits one join attempt per player every two seconds. New passwords use salted PBKDF2-HMAC-SHA256. A legacy SHA-256 hash is upgraded on the first successful password-protected join or when the owner sets a new password.
+
+Server and third-party logs can record password arguments. Set `commands.log: false` in `spigot.yml` to stop the server's player-command log, and check any proxy or plugin that records commands separately. Use passwords dedicated to the team. [Paper Spigot configuration](https://docs.papermc.io/paper/reference/spigot-configuration/#commands_log)
 
 ## Troubleshooting
 
 | Condition/log | Cause identified in the implementation | What to check |
 |---|---|---|
-| `Failed to connect to database: ...` | Connection/schema SQLException; plugin disables | Runtime SQLite JDBC driver, folder permissions, disk space, actual exception |
-| `Failed to load teams from database: ...` | Load SQLException; enable continues | An enabled log does not guarantee a complete cache; back up and investigate before further changes |
+| `Failed to initialize NoffTeam storage` | Connection, schema, or data validation failed. NoffTeam disables itself | Check the exception and library resolution. If data validation failed, inspect a stopped backup for missing owners, invalid UUIDs, or names that conflict after case normalization |
 | `This command can only be used by players.` | Sender is not a Player | Use a player account; no console admin command exists |
 | `You already have a team.` | UUID is already in the membership cache | Check `/team info`; leave first if intentionally switching teams |
 | `Team name may only contain ...` | Name fails the regex | Use ASCII letters, digits, and underscores without spaces |
 | `Incorrect password.` | Hash mismatch or missing password | Use the correct team password; the owner can set/clear it |
 | `Only the team owner can do this.` | Sender UUID is not the owner | Check `/team info`; OP does not bypass this check |
 | `Player not found or offline.` | Kick/transfer target not found online | Wait until the player is online and use the correct name |
-| `Failed to ... database` log / command failure | SQL operation failed | Check permissions, locks, disk, and database; do not assume every memory change was rolled back |
-| Teammates still take damage | Damage outside player/projectile branches, different cache state, or another event-modifying plugin | Test melee/arrows between two members on a separate server, then inspect other listeners |
+| `Failed to ... database` log / command failure | SQL operation failed | Check permissions, locks, disk, and the database error |
+| Teammates still take damage | NoffTeam disabled, damage without player attribution, or another event-modifying plugin | Check startup logs, membership, and the damage source on a separate server |
 
-Password/leave/delete failures can leave memory and disk inconsistent; see [code findings](VALIDATION.md). Do not repair by editing a live database. Stop the server and restore an inspected copy.
+If an older version left a team without its owner, stop the server and inspect an offline copy before deciding which membership or team record to restore. The plugin reports invalid ownership during startup and leaves the stored records intact.

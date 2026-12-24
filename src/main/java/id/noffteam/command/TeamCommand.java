@@ -35,7 +35,7 @@ public class TeamCommand implements CommandExecutor, TabCompleter {
             return true;
         }
 
-        String subCommand = args[0].toLowerCase();
+        String subCommand = args[0].toLowerCase(Locale.ROOT);
 
         switch (subCommand) {
             case "create" -> handleCreate(player, args);
@@ -64,8 +64,7 @@ public class TeamCommand implements CommandExecutor, TabCompleter {
         String name = args[1];
         String password = (args.length >= 3) ? args[2] : null;
 
-        String result = teamManager.createTeam(player.getUniqueId(), name, password);
-        player.sendMessage(result);
+        teamManager.createTeam(player.getUniqueId(), name, password, player::sendMessage);
     }
 
     private void handleJoin(Player player, String[] args) {
@@ -77,8 +76,7 @@ public class TeamCommand implements CommandExecutor, TabCompleter {
         String name = args[1];
         String password = (args.length >= 3) ? args[2] : null;
 
-        String result = teamManager.joinTeam(player.getUniqueId(), name, password);
-        player.sendMessage(result);
+        teamManager.joinTeam(player.getUniqueId(), name, password, player::sendMessage);
     }
 
     private void handleLeave(Player player) {
@@ -117,7 +115,7 @@ public class TeamCommand implements CommandExecutor, TabCompleter {
             return;
         }
 
-        String action = args[1].toLowerCase();
+        String action = args[1].toLowerCase(Locale.ROOT);
 
         switch (action) {
             case "set" -> {
@@ -125,8 +123,7 @@ public class TeamCommand implements CommandExecutor, TabCompleter {
                     player.sendMessage("§cUsage: /team password set <password>");
                     return;
                 }
-                String result = teamManager.setTeamPassword(player.getUniqueId(), args[2]);
-                player.sendMessage(result);
+                teamManager.setTeamPassword(player.getUniqueId(), args[2], player::sendMessage);
             }
             case "clear" -> {
                 String result = teamManager.clearTeamPassword(player.getUniqueId());
@@ -224,18 +221,19 @@ public class TeamCommand implements CommandExecutor, TabCompleter {
                     "transfer", "password", "info", "list"
             );
             return subCommands.stream()
-                    .filter(s -> s.startsWith(args[0].toLowerCase()))
+                    .filter(s -> s.startsWith(args[0].toLowerCase(Locale.ROOT)))
                     .collect(Collectors.toList());
         }
 
         if (args.length == 2) {
-            String sub = args[0].toLowerCase();
+            String sub = args[0].toLowerCase(Locale.ROOT);
+            String prefix = args[1].toLowerCase(Locale.ROOT);
             switch (sub) {
                 case "join", "info" -> {
                     // Saran nama tim
                     return teamManager.getAllTeams().stream()
                             .map(Team::getName)
-                            .filter(n -> n.toLowerCase().startsWith(args[1].toLowerCase()))
+                            .filter(n -> n.toLowerCase(Locale.ROOT).startsWith(prefix))
                             .collect(Collectors.toList());
                 }
                 case "kick", "transfer" -> {
@@ -249,12 +247,12 @@ public class TeamCommand implements CommandExecutor, TabCompleter {
                                 return (p != null) ? p.getName() : null;
                             })
                             .filter(Objects::nonNull)
-                            .filter(n -> n.toLowerCase().startsWith(args[1].toLowerCase()))
+                            .filter(n -> n.toLowerCase(Locale.ROOT).startsWith(prefix))
                             .collect(Collectors.toList());
                 }
                 case "password" -> {
                     return Arrays.asList("set", "clear").stream()
-                            .filter(s -> s.startsWith(args[1].toLowerCase()))
+                            .filter(s -> s.startsWith(prefix))
                             .collect(Collectors.toList());
                 }
             }

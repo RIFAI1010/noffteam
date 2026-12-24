@@ -1,9 +1,11 @@
 name: NoffTeam
-version: '1.0.0'
+version: '1.0.1'
 main: id.noffteam.NoffTeamPlugin
 api-version: '1.21'
 description: Team system with anti friendly fire for Minecraft servers
 author: NoffTeam
+libraries:
+  - org.xerial:sqlite-jdbc:3.53.4.0
 
 commands:
   team:

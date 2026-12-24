@@ -30,6 +30,11 @@ public class DatabaseManager {
      * Opens a connection to the database and creates tables if they don't exist.
      */
     public void connect() throws SQLException {
+        try {
+            Class.forName("org.sqlite.JDBC");
+        } catch (ClassNotFoundException failure) {
+            throw new SQLException("SQLite JDBC driver unavailable", failure);
+        }
         String url = "jdbc:sqlite:" + databaseFile.getAbsolutePath();
         connection = DriverManager.getConnection(url);
         logger.info("Connected to SQLite database: " + databaseFile.getName());
@@ -74,6 +79,11 @@ public class DatabaseManager {
 
         try (Statement stmt = connection.createStatement()) {
             stmt.execute("PRAGMA foreign_keys = ON");
+            try (ResultSet setting = stmt.executeQuery("PRAGMA foreign_keys")) {
+                if (!setting.next() || setting.getInt(1) != 1) {
+                    throw new SQLException("SQLite foreign keys could not be enabled");
+                }
+            }
             stmt.execute(createTeamsTable);
             stmt.execute(createMembersTable);
         }
@@ -90,11 +100,10 @@ public class DatabaseManager {
         String insertTeam = "INSERT INTO teams (name, display_name, password_hash, owner_uuid) VALUES (?, ?, ?, ?)";
         String insertMember = "INSERT INTO team_members (player_uuid, team_name) VALUES (?, ?)";
 
-        connection.setAutoCommit(false);
-        try {
+        inTransaction(() -> {
             // Insert tim
             try (PreparedStatement ps = connection.prepareStatement(insertTeam)) {
-                ps.setString(1, name.toLowerCase());
+                ps.setString(1, name.toLowerCase(Locale.ROOT));
                 ps.setString(2, displayName);
                 ps.setString(3, passwordHash);
                 ps.setString(4, ownerUuid.toString());
@@ -104,35 +113,64 @@ public class DatabaseManager {
             // Insert owner sebagai member
             try (PreparedStatement ps = connection.prepareStatement(insertMember)) {
                 ps.setString(1, ownerUuid.toString());
-                ps.setString(2, name.toLowerCase());
+                ps.setString(2, name.toLowerCase(Locale.ROOT));
                 ps.executeUpdate();
             }
 
-            connection.commit();
-        } catch (SQLException e) {
-            connection.rollback();
-            throw e;
-        } finally {
-            connection.setAutoCommit(true);
-        }
+        });
     }
 
     /**
      * Menghapus tim dari database (cascade delete members).
      */
     public void deleteTeam(String teamName) throws SQLException {
-        // Hapus members dulu (untuk database yang tidak support CASCADE)
-        String deleteMembers = "DELETE FROM team_members WHERE team_name = ?";
-        try (PreparedStatement ps = connection.prepareStatement(deleteMembers)) {
-            ps.setString(1, teamName.toLowerCase());
-            ps.executeUpdate();
-        }
-
-        // Hapus tim
         String deleteTeam = "DELETE FROM teams WHERE name = ?";
         try (PreparedStatement ps = connection.prepareStatement(deleteTeam)) {
-            ps.setString(1, teamName.toLowerCase());
-            ps.executeUpdate();
+            ps.setString(1, teamName.toLowerCase(Locale.ROOT));
+            requireOneRow(ps);
+        }
+    }
+
+    public void leaveAsOwner(String teamKey, UUID departingOwner, UUID newOwner) throws SQLException {
+        inTransaction(() -> {
+            removeMember(departingOwner);
+            updateOwner(teamKey, newOwner);
+        });
+    }
+
+    public void joinAndUpgradePassword(String teamKey, UUID playerUuid, String passwordHash) throws SQLException {
+        inTransaction(() -> {
+            addMember(teamKey, playerUuid);
+            updatePassword(teamKey, passwordHash);
+        });
+    }
+
+    private void inTransaction(SqlOperation operation) throws SQLException {
+        try (Statement transaction = connection.createStatement()) {
+            transaction.execute("BEGIN IMMEDIATE");
+            try {
+                operation.run();
+                transaction.execute("COMMIT");
+            } catch (SQLException | RuntimeException failure) {
+                try {
+                    transaction.execute("ROLLBACK");
+                } catch (SQLException rollbackFailure) {
+                    failure.addSuppressed(rollbackFailure);
+                    disconnect();
+                }
+                throw failure;
+            }
+        }
+    }
+
+    @FunctionalInterface
+    private interface SqlOperation {
+        void run() throws SQLException;
+    }
+
+    private static void requireOneRow(PreparedStatement statement) throws SQLException {
+        if (statement.executeUpdate() != 1) {
+            throw new SQLException("Expected exactly one database row to change");
         }
     }
 
@@ -145,8 +183,8 @@ public class DatabaseManager {
         String sql = "INSERT INTO team_members (player_uuid, team_name) VALUES (?, ?)";
         try (PreparedStatement ps = connection.prepareStatement(sql)) {
             ps.setString(1, playerUuid.toString());
-            ps.setString(2, teamName.toLowerCase());
-            ps.executeUpdate();
+            ps.setString(2, teamName.toLowerCase(Locale.ROOT));
+            requireOneRow(ps);
         }
     }
 
@@ -157,7 +195,7 @@ public class DatabaseManager {
         String sql = "DELETE FROM team_members WHERE player_uuid = ?";
         try (PreparedStatement ps = connection.prepareStatement(sql)) {
             ps.setString(1, playerUuid.toString());
-            ps.executeUpdate();
+            requireOneRow(ps);
         }
     }
 
@@ -170,8 +208,8 @@ public class DatabaseManager {
         String sql = "UPDATE teams SET owner_uuid = ? WHERE name = ?";
         try (PreparedStatement ps = connection.prepareStatement(sql)) {
             ps.setString(1, newOwnerUuid.toString());
-            ps.setString(2, teamName.toLowerCase());
-            ps.executeUpdate();
+            ps.setString(2, teamName.toLowerCase(Locale.ROOT));
+            requireOneRow(ps);
         }
     }
 
@@ -182,8 +220,8 @@ public class DatabaseManager {
         String sql = "UPDATE teams SET password_hash = ? WHERE name = ?";
         try (PreparedStatement ps = connection.prepareStatement(sql)) {
             ps.setString(1, passwordHash);
-            ps.setString(2, teamName.toLowerCase());
-            ps.executeUpdate();
+            ps.setString(2, teamName.toLowerCase(Locale.ROOT));
+            requireOneRow(ps);
         }
     }
 
@@ -203,9 +241,9 @@ public class DatabaseManager {
                 String name = rs.getString("name");
                 String displayName = rs.getString("display_name");
                 String passwordHash = rs.getString("password_hash");
-                UUID ownerUuid = UUID.fromString(rs.getString("owner_uuid"));
+                UUID ownerUuid = readUuid(rs, "owner_uuid");
 
-                Team team = new Team(displayName, ownerUuid, passwordHash, true);
+                Team team = new Team(name, displayName, ownerUuid, passwordHash);
                 teams.put(name, team);
             }
         }
@@ -215,17 +253,31 @@ public class DatabaseManager {
         try (Statement stmt = connection.createStatement();
              ResultSet rs = stmt.executeQuery(selectMembers)) {
             while (rs.next()) {
-                UUID playerUuid = UUID.fromString(rs.getString("player_uuid"));
+                UUID playerUuid = readUuid(rs, "player_uuid");
                 String teamName = rs.getString("team_name");
 
                 Team team = teams.get(teamName);
-                if (team != null) {
-                    team.addMember(playerUuid);
+                if (team == null) {
+                    throw new SQLException("Membership references missing team: " + teamName);
                 }
+                team.addMember(playerUuid);
             }
         }
 
         return new ArrayList<>(teams.values());
+    }
+
+    private static UUID readUuid(ResultSet row, String column) throws SQLException {
+        String value = row.getString(column);
+        try {
+            UUID uuid = UUID.fromString(value);
+            if (!uuid.toString().equals(value)) {
+                throw new IllegalArgumentException("Expected canonical UUID");
+            }
+            return uuid;
+        } catch (IllegalArgumentException | NullPointerException failure) {
+            throw new SQLException("Invalid UUID in " + column, failure);
+        }
     }
 
     /**
@@ -250,7 +302,7 @@ public class DatabaseManager {
     public boolean teamExists(String teamName) throws SQLException {
         String sql = "SELECT 1 FROM teams WHERE name = ?";
         try (PreparedStatement ps = connection.prepareStatement(sql)) {
-            ps.setString(1, teamName.toLowerCase());
+            ps.setString(1, teamName.toLowerCase(Locale.ROOT));
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next();
             }
@@ -276,7 +328,7 @@ public class DatabaseManager {
     public int getMemberCount(String teamName) throws SQLException {
         String sql = "SELECT COUNT(*) FROM team_members WHERE team_name = ?";
         try (PreparedStatement ps = connection.prepareStatement(sql)) {
-            ps.setString(1, teamName.toLowerCase());
+            ps.setString(1, teamName.toLowerCase(Locale.ROOT));
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
                     return rs.getInt(1);

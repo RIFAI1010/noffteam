@@ -8,6 +8,7 @@ import org.bukkit.command.PluginCommand;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.sql.SQLException;
+import java.util.logging.Level;
 
 /**
  * Main plugin class for NoffTeam.
@@ -22,19 +23,15 @@ public class NoffTeamPlugin extends JavaPlugin {
     public void onEnable() {
         // Initialize DatabaseManager and connect to SQLite
         databaseManager = new DatabaseManager(getDataFolder(), getLogger());
+        teamManager = new TeamManager(databaseManager, this);
         try {
             databaseManager.connect();
+            teamManager.loadAllTeams();
         } catch (SQLException e) {
-            getLogger().severe("Failed to connect to database: " + e.getMessage());
+            getLogger().log(Level.SEVERE, "Failed to initialize NoffTeam storage", e);
             getServer().getPluginManager().disablePlugin(this);
             return;
         }
-
-        // Initialize TeamManager with database
-        teamManager = new TeamManager(databaseManager, getLogger());
-
-        // Load all teams from database into memory cache
-        teamManager.loadAllTeams();
 
         // Register /team command
         TeamCommand teamCommand = new TeamCommand(teamManager);
@@ -54,6 +51,9 @@ public class NoffTeamPlugin extends JavaPlugin {
 
     @Override
     public void onDisable() {
+        if (teamManager != null) {
+            teamManager.shutdownPasswords();
+        }
         // Close database connection
         if (databaseManager != null) {
             databaseManager.disconnect();

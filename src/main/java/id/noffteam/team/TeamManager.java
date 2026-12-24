@@ -3,441 +3,461 @@ package id.noffteam.team;
 import id.noffteam.database.DatabaseManager;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
+import org.bukkit.plugin.IllegalPluginAccessException;
+import org.bukkit.plugin.Plugin;
 
 import java.sql.SQLException;
 import java.util.*;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+import java.util.logging.Level;
 import java.util.logging.Logger;
 
-/**
- * Mengelola semua tim: create, join, leave, disband, kick, transfer, password.
- * Data disimpan di SQLite database dan di-cache di memory untuk performa.
- */
 public class TeamManager {
 
+    private static final long JOIN_COOLDOWN_NANOS = TimeUnit.SECONDS.toNanos(2);
+    private static final String ALREADY_IN_TEAM = "§cYou already have a team. Use /team leave first.";
+    private static final String NOT_IN_TEAM = "§cYou are not in a team.";
+    private static final String OWNER_ONLY = "§cOnly the team owner can do this.";
+    private static final String WAIT_FOR_PASSWORD = "§cWait for your previous password operation to finish.";
+
     private final DatabaseManager database;
+    private final Plugin plugin;
     private final Logger logger;
+    private final Map<String, Team> teamByName = new HashMap<>();
+    private final Map<UUID, Team> playerToTeam = new HashMap<>();
 
-    // Memory cache untuk performa query cepat
-    private final Map<String, Team> teamByName = new HashMap<>();   // key = nama lowercase
-    private final Map<UUID, Team> playerToTeam = new HashMap<>();   // key = UUID pemain
+    private final ThreadPoolExecutor passwordWorker = new ThreadPoolExecutor(
+            1, 1, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(16));
+    private final Set<UUID> pendingPasswordWork = new HashSet<>();
+    private final Map<UUID, Long> protectedJoinAttempts = new LinkedHashMap<>();
 
-    public TeamManager(DatabaseManager database, Logger logger) {
+    public TeamManager(DatabaseManager database, Plugin plugin) {
         this.database = database;
-        this.logger = logger;
+        this.plugin = plugin;
+        this.logger = plugin.getLogger();
     }
 
-    /**
-     * Load all teams from database into the in-memory cache.
-     * Called on plugin startup.
-     */
-    public void loadAllTeams() {
-        try {
-            List<Team> teams = database.getAllTeams();
-            for (Team team : teams) {
-                teamByName.put(team.getName().toLowerCase(), team);
-                for (UUID memberUuid : team.getMembers()) {
-                    playerToTeam.put(memberUuid, team);
-                }
+    public void loadAllTeams() throws SQLException {
+        Map<String, Team> loadedTeams = new HashMap<>();
+        Map<UUID, Team> loadedMemberships = new HashMap<>();
+        for (Team team : database.getAllTeams()) {
+            if (!team.isMember(team.getOwner())) {
+                throw new SQLException("Team has no owner in its membership: " + team.getName());
             }
-            logger.info("Loaded " + teams.size() + " teams from database.");
-        } catch (SQLException e) {
-            logger.severe("Failed to load teams from database: " + e.getMessage());
+            if (loadedTeams.putIfAbsent(team.getName().toLowerCase(Locale.ROOT), team) != null) {
+                throw new SQLException("Conflicting team name: " + team.getName());
+            }
+            for (UUID memberUuid : team.getMembers()) {
+                loadedMemberships.put(memberUuid, team);
+            }
         }
+        teamByName.clear();
+        teamByName.putAll(loadedTeams);
+        playerToTeam.clear();
+        playerToTeam.putAll(loadedMemberships);
+        logger.info("Loaded " + loadedTeams.size() + " teams from database.");
     }
 
-    // ======================== QUERY ========================
+    public void shutdownPasswords() {
+        passwordWorker.shutdownNow();
+        pendingPasswordWork.clear();
+        protectedJoinAttempts.clear();
+    }
 
-    /**
-     * Mendapatkan tim dari seorang pemain.
-     */
     public Team getTeamOfPlayer(UUID playerUuid) {
         return playerToTeam.get(playerUuid);
     }
 
-    /**
-     * Mendapatkan tim berdasarkan nama (case-insensitive).
-     */
     public Team getTeamByName(String name) {
-        return teamByName.get(name.toLowerCase());
+        return teamByName.get(name.toLowerCase(Locale.ROOT));
     }
 
-    /**
-     * Mendapatkan semua tim yang ada.
-     */
     public Collection<Team> getAllTeams() {
         return Collections.unmodifiableCollection(teamByName.values());
     }
 
-    // ======================== CREATE ========================
-
-    /**
-     * Membuat tim baru.
-     *
-     * @return pesan hasil (sukses atau error)
-     */
-    public String createTeam(UUID ownerUuid, String name, String password) {
-        // Validation: player already in a team?
-        if (playerToTeam.containsKey(ownerUuid)) {
-            return "§cYou already have a team. Use /team leave first.";
+    public void createTeam(UUID owner, String name, String password, Consumer<String> reply) {
+        if (pendingPasswordWork.contains(owner)) {
+            reply.accept(WAIT_FOR_PASSWORD);
+            return;
         }
+        String error = validateCreate(owner, name);
+        if (error != null) {
+            reply.accept(error);
+            return;
+        }
+        if (password == null || password.isEmpty()) {
+            reply.accept(saveNewTeam(owner, name, null));
+            return;
+        }
+        withPasswordWork(owner, () -> TeamPasswords.hash(password),
+                hash -> reply.accept(saveNewTeam(owner, name, hash)), reply);
+    }
 
-        // Validation: name may only contain letters, numbers, underscore
+    private String validateCreate(UUID owner, String name) {
+        if (playerToTeam.containsKey(owner)) {
+            return ALREADY_IN_TEAM;
+        }
         if (!name.matches("^[a-zA-Z0-9_]+$")) {
             return "§cTeam name may only contain letters, numbers, and underscore.";
         }
-
-        // Validation: name already taken?
-        if (teamByName.containsKey(name.toLowerCase())) {
+        if (getTeamByName(name) != null) {
             return "§cA team with that name already exists.";
         }
+        return null;
+    }
 
-        // Buat tim baru
-        Team team = new Team(name, ownerUuid, password);
-
-        // Simpan ke database
+    private String saveNewTeam(UUID owner, String name, String hash) {
+        String error = validateCreate(owner, name);
+        if (error != null) {
+            return error;
+        }
+        String storageKey = name.toLowerCase(Locale.ROOT);
         try {
-            database.createTeam(name, name, team.getPasswordHash(), ownerUuid);
-        } catch (SQLException e) {
-            logger.warning("Failed to save team to database: " + e.getMessage());
+            database.createTeam(storageKey, name, hash, owner);
+        } catch (SQLException failure) {
+            logger.warning("Failed to save team to database: " + failure.getMessage());
             return "§cFailed to create team. Please try again later.";
         }
 
-        // Update cache
-        teamByName.put(name.toLowerCase(), team);
-        playerToTeam.put(ownerUuid, team);
-
-        String msg = "§aTeam \"" + name + "\" has been created!";
-        if (password != null && !password.isEmpty()) {
-            msg += " (with password)";
-        }
-        return msg;
+        Team team = new Team(storageKey, name, owner, hash);
+        team.addMember(owner);
+        teamByName.put(storageKey, team);
+        playerToTeam.put(owner, team);
+        String message = "§aTeam \"" + name + "\" has been created!";
+        return hash == null ? message : message + " (with password)";
     }
 
-    // ======================== JOIN ========================
-
-    /**
-     * Pemain bergabung ke tim.
-     */
-    public String joinTeam(UUID playerUuid, String teamName, String password) {
-        if (playerToTeam.containsKey(playerUuid)) {
-            return "§cYou already have a team. Use /team leave first.";
+    public void joinTeam(UUID player, String name, String password, Consumer<String> reply) {
+        if (pendingPasswordWork.contains(player)) {
+            reply.accept(WAIT_FOR_PASSWORD);
+            return;
         }
-
-        Team team = teamByName.get(teamName.toLowerCase());
+        if (playerToTeam.containsKey(player)) {
+            reply.accept(ALREADY_IN_TEAM);
+            return;
+        }
+        Team team = getTeamByName(name);
         if (team == null) {
-            return "§cTeam not found.";
+            reply.accept("§cTeam not found.");
+            return;
         }
 
-        if (team.hasPassword()) {
-            if (password == null || !team.checkPassword(password)) {
-                return "§cIncorrect password.";
+        String checkedHash = team.getPasswordHash();
+        if (checkedHash == null) {
+            reply.accept(saveMembership(player, team, null));
+            return;
+        }
+        if (!allowProtectedJoin(player)) {
+            reply.accept("§cWait two seconds between password attempts.");
+            return;
+        }
+        if (password == null) {
+            reply.accept("§cIncorrect password.");
+            return;
+        }
+
+        withPasswordWork(player, () -> {
+            if (!TeamPasswords.matches(password, checkedHash)) {
+                return null;
             }
-        }
+            return TeamPasswords.isLegacy(checkedHash) ? TeamPasswords.hash(password) : checkedHash;
+        }, verifiedHash -> {
+            if (verifiedHash == null) {
+                reply.accept("§cIncorrect password.");
+            } else if (getTeamByName(name) != team || !Objects.equals(checkedHash, team.getPasswordHash())) {
+                reply.accept("§cThe team changed. Try joining again.");
+            } else {
+                String upgradedHash = verifiedHash.equals(checkedHash) ? null : verifiedHash;
+                reply.accept(saveMembership(player, team, upgradedHash));
+            }
+        }, reply);
+    }
 
-        // Simpan ke database
+    private String saveMembership(UUID player, Team team, String upgradedHash) {
+        if (playerToTeam.containsKey(player)) {
+            return ALREADY_IN_TEAM;
+        }
         try {
-            database.addMember(teamName, playerUuid);
-        } catch (SQLException e) {
-            logger.warning("Failed to add member to database: " + e.getMessage());
+            if (upgradedHash == null) {
+                database.addMember(team.getStorageKey(), player);
+            } else {
+                database.joinAndUpgradePassword(team.getStorageKey(), player, upgradedHash);
+                team.setPasswordHash(upgradedHash);
+            }
+        } catch (SQLException failure) {
+            logger.warning("Failed to add member to database: " + failure.getMessage());
             return "§cFailed to join team. Please try again later.";
         }
 
-        // Update cache
-        team.addMember(playerUuid);
-        playerToTeam.put(playerUuid, team);
-
-        // Broadcast to all team members
-        Player joiningPlayer = Bukkit.getPlayer(playerUuid);
-        String joinName = (joiningPlayer != null) ? joiningPlayer.getName() : playerUuid.toString();
-        broadcastToTeam(team, "§e" + joinName + " joined the team!", playerUuid);
-
+        team.addMember(player);
+        playerToTeam.put(player, team);
+        broadcastToTeam(team, "§e" + getPlayerName(player) + " joined the team!", player);
         return "§aYou joined team \"" + team.getName() + "\"!";
     }
 
-    // ======================== LEAVE ========================
-
-    /**
-     * Pemain keluar dari tim.
-     */
-    public String leaveTeam(UUID playerUuid) {
-        Team team = playerToTeam.get(playerUuid);
+    public String leaveTeam(UUID player) {
+        Team team = playerToTeam.get(player);
         if (team == null) {
-            return "§cYou are not in a team.";
+            return NOT_IN_TEAM;
         }
 
-        String teamName = team.getName();
-
-        // Remove from database
+        boolean lastMember = team.getMembers().size() == 1;
+        UUID newOwner = null;
+        if (!lastMember && team.getOwner().equals(player)) {
+            newOwner = team.getMembers().stream().filter(member -> !member.equals(player)).findFirst().orElseThrow();
+        }
         try {
-            database.removeMember(playerUuid);
-        } catch (SQLException e) {
-            logger.warning("Failed to remove member from database: " + e.getMessage());
+            if (lastMember) {
+                database.deleteTeam(team.getStorageKey());
+            } else if (newOwner != null) {
+                database.leaveAsOwner(team.getStorageKey(), player, newOwner);
+            } else {
+                database.removeMember(player);
+            }
+        } catch (SQLException failure) {
+            logger.warning("Failed to leave team in database: " + failure.getMessage());
             return "§cFailed to leave team. Please try again later.";
         }
 
-        // Update cache
-        team.removeMember(playerUuid);
-        playerToTeam.remove(playerUuid);
-
-        // If team is now empty, delete it
-        if (team.isEmpty()) {
-            try {
-                database.deleteTeam(teamName);
-            } catch (SQLException e) {
-                logger.warning("Failed to delete team from database: " + e.getMessage());
-            }
-            teamByName.remove(teamName.toLowerCase());
-            return "§aYou left team \"" + teamName + "\". The team was deleted because it has no members.";
+        team.removeMember(player);
+        playerToTeam.remove(player);
+        String name = team.getName();
+        if (lastMember) {
+            teamByName.remove(name.toLowerCase(Locale.ROOT));
+            return "§aYou left team \"" + name + "\". The team was deleted because it has no members.";
         }
-
-        // If the leaving player is the owner, transfer ownership
-        if (team.getOwner().equals(playerUuid)) {
-            UUID newOwner = team.getMembers().iterator().next();
+        if (newOwner != null) {
             team.setOwner(newOwner);
-
-            // Update owner in database
-            try {
-                database.updateOwner(teamName, newOwner);
-            } catch (SQLException e) {
-                logger.warning("Failed to update owner in database: " + e.getMessage());
-            }
-
-            Player newOwnerPlayer = Bukkit.getPlayer(newOwner);
-            if (newOwnerPlayer != null && newOwnerPlayer.isOnline()) {
-                newOwnerPlayer.sendMessage("§aYou are now the owner of team \"" + teamName + "\"!");
-            }
-            broadcastToTeam(team, "§eOwnership has been transferred to " + getPlayerName(newOwner) + ".", null);
+            notifyOwner(team, newOwner, "§eOwnership has been transferred to " + getPlayerName(newOwner) + ".");
         }
-
-        broadcastToTeam(team, "§e" + getPlayerName(playerUuid) + " left the team.", null);
-        return "§aYou left team \"" + teamName + "\".";
+        broadcastToTeam(team, "§e" + getPlayerName(player) + " left the team.", null);
+        return "§aYou left team \"" + name + "\".";
     }
 
-    // ======================== DISBAND ========================
-
-    /**
-     * Owner membubarkan tim.
-     */
-    public String disbandTeam(UUID ownerUuid) {
-        Team team = playerToTeam.get(ownerUuid);
+    public String disbandTeam(UUID owner) {
+        Team team = playerToTeam.get(owner);
         if (team == null) {
-            return "§cYou are not in a team.";
+            return NOT_IN_TEAM;
         }
-
-        if (!team.getOwner().equals(ownerUuid)) {
-            return "§cOnly the team owner can do this.";
+        if (!team.getOwner().equals(owner)) {
+            return OWNER_ONLY;
         }
-
-        String teamName = team.getName();
-
-        // Delete from database
         try {
-            database.deleteTeam(teamName);
-        } catch (SQLException e) {
-            logger.warning("Failed to delete team from database: " + e.getMessage());
+            database.deleteTeam(team.getStorageKey());
+        } catch (SQLException failure) {
+            logger.warning("Failed to delete team from database: " + failure.getMessage());
             return "§cFailed to disband team. Please try again later.";
         }
 
-        // Broadcast to all members before deletion
-        for (UUID memberUuid : team.getMembers()) {
-            if (!memberUuid.equals(ownerUuid)) {
-                Player member = Bukkit.getPlayer(memberUuid);
-                if (member != null && member.isOnline()) {
-                    member.sendMessage("§cTeam \"" + teamName + "\" has been disbanded!");
-                }
-            }
-            playerToTeam.remove(memberUuid);
-        }
-
-        teamByName.remove(teamName.toLowerCase());
-        return "§aTeam \"" + teamName + "\" has been disbanded.";
+        String name = team.getName();
+        teamByName.remove(name.toLowerCase(Locale.ROOT));
+        team.getMembers().forEach(playerToTeam::remove);
+        broadcastToTeam(team, "§cTeam \"" + name + "\" has been disbanded!", owner);
+        return "§aTeam \"" + name + "\" has been disbanded.";
     }
 
-    // ======================== KICK ========================
-
-    /**
-     * Owner mengeluarkan anggota dari tim.
-     */
-    public String kickPlayer(UUID ownerUuid, String targetName) {
-        Team team = playerToTeam.get(ownerUuid);
+    public String kickPlayer(UUID owner, String targetName) {
+        Team team = playerToTeam.get(owner);
         if (team == null) {
-            return "§cYou are not in a team.";
+            return NOT_IN_TEAM;
         }
-
-        if (!team.getOwner().equals(ownerUuid)) {
-            return "§cOnly the team owner can do this.";
+        if (!team.getOwner().equals(owner)) {
+            return OWNER_ONLY;
         }
-
-        Player targetPlayer = Bukkit.getPlayerExact(targetName);
-        if (targetPlayer == null) {
+        Player target = Bukkit.getPlayerExact(targetName);
+        if (target == null) {
             return "§cPlayer not found or offline.";
         }
-
-        UUID targetUuid = targetPlayer.getUniqueId();
-
-        if (targetUuid.equals(ownerUuid)) {
+        UUID targetUuid = target.getUniqueId();
+        if (targetUuid.equals(owner)) {
             return "§cYou cannot kick yourself. Use /team leave instead.";
         }
-
         if (!team.isMember(targetUuid)) {
             return "§cThat player is not a member of your team.";
         }
-
-        // Remove from database
         try {
             database.removeMember(targetUuid);
-        } catch (SQLException e) {
-            logger.warning("Failed to remove member from database: " + e.getMessage());
+        } catch (SQLException failure) {
+            logger.warning("Failed to remove member from database: " + failure.getMessage());
             return "§cFailed to kick player. Please try again later.";
         }
 
-        // Update cache
         team.removeMember(targetUuid);
         playerToTeam.remove(targetUuid);
-
-        targetPlayer.sendMessage("§cYou have been kicked from team \"" + team.getName() + "\".");
+        target.sendMessage("§cYou have been kicked from team \"" + team.getName() + "\".");
         broadcastToTeam(team, "§e" + targetName + " has been kicked from the team.", null);
-
         return "§a" + targetName + " has been kicked from the team.";
     }
 
-    // ======================== TRANSFER ========================
-
-    /**
-     * Owner memindahkan kepemilikan tim ke anggota lain.
-     */
-    public String transferOwnership(UUID ownerUuid, String targetName) {
-        Team team = playerToTeam.get(ownerUuid);
+    public String transferOwnership(UUID owner, String targetName) {
+        Team team = playerToTeam.get(owner);
         if (team == null) {
-            return "§cYou are not in a team.";
+            return NOT_IN_TEAM;
         }
-
-        if (!team.getOwner().equals(ownerUuid)) {
-            return "§cOnly the team owner can do this.";
+        if (!team.getOwner().equals(owner)) {
+            return OWNER_ONLY;
         }
-
-        Player targetPlayer = Bukkit.getPlayerExact(targetName);
-        if (targetPlayer == null) {
+        Player target = Bukkit.getPlayerExact(targetName);
+        if (target == null) {
             return "§cPlayer not found or offline.";
         }
-
-        UUID targetUuid = targetPlayer.getUniqueId();
-
-        if (targetUuid.equals(ownerUuid)) {
+        UUID targetUuid = target.getUniqueId();
+        if (targetUuid.equals(owner)) {
             return "§cYou are already the owner.";
         }
-
         if (!team.isMember(targetUuid)) {
             return "§cThat player is not a member of your team.";
         }
-
-        // Update in database
         try {
-            database.updateOwner(team.getName(), targetUuid);
-        } catch (SQLException e) {
-            logger.warning("Failed to update owner in database: " + e.getMessage());
+            database.updateOwner(team.getStorageKey(), targetUuid);
+        } catch (SQLException failure) {
+            logger.warning("Failed to update owner in database: " + failure.getMessage());
             return "§cFailed to transfer ownership. Please try again later.";
         }
 
-        // Update cache
         team.setOwner(targetUuid);
-
-        targetPlayer.sendMessage("§aYou are now the owner of team \"" + team.getName() + "\"!");
-        broadcastToTeam(team, "§eTeam ownership has been transferred to " + targetName + ".", null);
-
+        notifyOwner(team, targetUuid, "§eTeam ownership has been transferred to " + targetName + ".");
         return "§aOwnership of team \"" + team.getName() + "\" has been transferred to " + targetName + ".";
     }
 
-    // ======================== PASSWORD ========================
-
-    /**
-     * Owner mengatur password tim.
-     */
-    public String setTeamPassword(UUID ownerUuid, String password) {
-        Team team = playerToTeam.get(ownerUuid);
-        if (team == null) {
-            return "§cYou are not in a team.";
+    public void setTeamPassword(UUID owner, String password, Consumer<String> reply) {
+        Team team = playerToTeam.get(owner);
+        String error = checkOwner(team, owner);
+        if (error != null) {
+            reply.accept(error);
+            return;
+        }
+        if (password.isEmpty()) {
+            reply.accept("§cPassword must not be empty.");
+            return;
         }
 
-        if (!team.getOwner().equals(ownerUuid)) {
-            return "§cOnly the team owner can do this.";
+        String previousHash = team.getPasswordHash();
+        withPasswordWork(owner, () -> TeamPasswords.hash(password), hash -> {
+            if (playerToTeam.get(owner) != team || !team.getOwner().equals(owner)
+                    || !Objects.equals(previousHash, team.getPasswordHash())) {
+                reply.accept("§cThe team changed. Try setting the password again.");
+            } else {
+                reply.accept(savePassword(team, hash));
+            }
+        }, reply);
+    }
+
+    public String clearTeamPassword(UUID owner) {
+        Team team = playerToTeam.get(owner);
+        String error = checkOwner(team, owner);
+        if (error != null) {
+            return error;
         }
+        if (pendingPasswordWork.contains(owner)) {
+            return WAIT_FOR_PASSWORD;
+        }
+        return savePassword(team, null);
+    }
 
-        // Update in cache first (to get hash)
-        team.setPassword(password);
-
-        // Update in database
+    private String savePassword(Team team, String hash) {
         try {
-            database.updatePassword(team.getName(), team.getPasswordHash());
-        } catch (SQLException e) {
-            logger.warning("Failed to update password in database: " + e.getMessage());
-            return "§cFailed to change password. Please try again later.";
+            database.updatePassword(team.getStorageKey(), hash);
+        } catch (SQLException failure) {
+            logger.warning("Failed to update password in database: " + failure.getMessage());
+            return "§cFailed to update password. Please try again later.";
         }
-
+        team.setPasswordHash(hash);
+        if (hash == null) {
+            return "§aTeam password has been cleared. The team is now open for anyone to join.";
+        }
         return "§aTeam password has been updated.";
     }
 
-    /**
-     * Owner menghapus password tim.
-     */
-    public String clearTeamPassword(UUID ownerUuid) {
-        Team team = playerToTeam.get(ownerUuid);
+    private String checkOwner(Team team, UUID player) {
         if (team == null) {
-            return "§cYou are not in a team.";
+            return NOT_IN_TEAM;
         }
-
-        if (!team.getOwner().equals(ownerUuid)) {
-            return "§cOnly the team owner can do this.";
-        }
-
-        // Update cache
-        team.clearPassword();
-
-        // Update in database
-        try {
-            database.updatePassword(team.getName(), null);
-        } catch (SQLException e) {
-            logger.warning("Failed to clear password in database: " + e.getMessage());
-            return "§cFailed to clear password. Please try again later.";
-        }
-
-        return "§aTeam password has been cleared. The team is now open for anyone to join.";
+        return team.getOwner().equals(player) ? null : OWNER_ONLY;
     }
 
-    // ======================== HELPER ========================
+    private boolean allowProtectedJoin(UUID player) {
+        long now = System.nanoTime();
+        Iterator<Long> attempts = protectedJoinAttempts.values().iterator();
+        while (attempts.hasNext() && now - attempts.next() >= JOIN_COOLDOWN_NANOS) {
+            attempts.remove();
+        }
+        return protectedJoinAttempts.putIfAbsent(player, now) == null;
+    }
 
-    /**
-     * Broadcast pesan ke semua anggota tim (kecuali excludeUuid).
-     */
-    private void broadcastToTeam(Team team, String message, UUID excludeUuid) {
-        for (UUID memberUuid : team.getMembers()) {
-            if (excludeUuid != null && memberUuid.equals(excludeUuid)) {
+    private <T> void withPasswordWork(UUID player, Supplier<T> work, Consumer<T> success, Consumer<String> reply) {
+        if (!pendingPasswordWork.add(player)) {
+            reply.accept(WAIT_FOR_PASSWORD);
+            return;
+        }
+        try {
+            passwordWorker.execute(() -> {
+                T result;
+                try {
+                    result = work.get();
+                } catch (RuntimeException failure) {
+                    logger.log(Level.SEVERE, "Team password computation failed", failure);
+                    completePasswordWork(player, () -> reply.accept("§cPassword operation failed. Try again later."));
+                    return;
+                }
+                completePasswordWork(player, () -> success.accept(result));
+            });
+        } catch (RejectedExecutionException busy) {
+            pendingPasswordWork.remove(player);
+            reply.accept("§cPassword operations are busy. Try again shortly.");
+        }
+    }
+
+    private void completePasswordWork(UUID player, Runnable completion) {
+        if (passwordWorker.isShutdown()) {
+            return;
+        }
+        try {
+            Bukkit.getScheduler().runTask(plugin, () -> {
+                if (pendingPasswordWork.remove(player)) {
+                    completion.run();
+                }
+            });
+        } catch (IllegalPluginAccessException disabled) {
+            if (plugin.isEnabled()) {
+                throw disabled;
+            }
+        }
+    }
+
+    private void notifyOwner(Team team, UUID newOwner, String announcement) {
+        Player player = Bukkit.getPlayer(newOwner);
+        if (player != null && player.isOnline()) {
+            player.sendMessage("§aYou are now the owner of team \"" + team.getName() + "\"!");
+        }
+        broadcastToTeam(team, announcement, null);
+    }
+
+    private void broadcastToTeam(Team team, String message, UUID excluded) {
+        for (UUID uuid : team.getMembers()) {
+            if (uuid.equals(excluded)) {
                 continue;
             }
-            Player player = Bukkit.getPlayer(memberUuid);
+            Player player = Bukkit.getPlayer(uuid);
             if (player != null && player.isOnline()) {
                 player.sendMessage(message);
             }
         }
     }
 
-    /**
-     * Mendapatkan nama pemain dari UUID.
-     */
     private String getPlayerName(UUID uuid) {
         Player player = Bukkit.getPlayer(uuid);
-        if (player != null) {
-            return player.getName();
-        }
-        return uuid.toString();
+        return player == null ? uuid.toString() : player.getName();
     }
 
-    /**
-     * Cek apakah dua pemain berada di tim yang sama.
-     */
-    public boolean areInSameTeam(UUID player1, UUID player2) {
-        Team team1 = playerToTeam.get(player1);
-        Team team2 = playerToTeam.get(player2);
-        return team1 != null && team1.equals(team2);
+    public boolean areInSameTeam(UUID first, UUID second) {
+        Team team = playerToTeam.get(first);
+        return team != null && team == playerToTeam.get(second);
     }
 }

@@ -13,10 +13,8 @@ NoffTeam manages SQLite/cached teams and cancels teammate damage. Always inspect
 | Startup/cleanup | `NoffTeamPlugin.onEnable/onDisable` |
 | Artifact/version/driver | `build.gradle.kts`, `settings.gradle.kts`, metadata, runtime environment |
 
-From the root: `rtk proxy .\gradlew.bat build --no-daemon` and `rtk proxy .\gradlew.bat test --no-daemon`, using RTK where required by workspace instructions or the wrapper directly elsewhere. Recorded actual runs are in VALIDATION. Targets: Java 21, Gradle wrapper 8.5, compile-only Paper API 1.21.1. Check a freshly built JAR; NO-SOURCE is not a test case. A build does not establish SQLite driver availability at runtime.
+Run `rtk proxy .\gradlew.bat build --no-daemon` from the repository root to compile against Paper 1.21.1 and run the SQLite and password tests with Java 21.
 
-Preserve one team per player, lowercase lookup names, owner membership, owner validation before sensitive actions, and consistency across SQL and both caches. The loading constructor accepts a hash, not plaintext. Password hashing is unsalted SHA-256; never print real passwords, hashes, or UUIDs in examples. There is no implicit OP bypass or permission wildcard.
+Preserve one team per player, owner membership, case-insensitive lookup, and SQL-before-cache ordering. Keep stored team keys separate from display-name lookup. Password hashes are computed off the server thread. Recheck team state before applying an asynchronous result on the server thread.
 
-All SQL, commands, and listeners are currently synchronous. A single connection and HashMap/HashSet are not safe for unrestricted concurrent access. No special scheduler or Folia support is declared; do not claim it without appropriate implementation and tests. Disable only closes SQL; it does not save the entire cache again.
-
-Before finishing: build; check command metadata/help/tab completion; test players, owners, non-owners, and console; verify SQL after restart; test melee/projectiles and damage outside the protected scope. Test database failures only on isolated copies. Commands update USAGE; persistence/configuration/backups update OPERATIONS; lifecycle/build/API changes update DEVELOPMENT; results/findings update VALIDATION. Further review areas: runtime driver, password rollback, multi-step leave/delete, failed loads that still enable, malformed database UUIDs, and synchronous SQL blocking the server thread.
+Use the manual Paper checks in [Validation](VALIDATION.md) when verifying command, restart, or damage behavior on a server.
